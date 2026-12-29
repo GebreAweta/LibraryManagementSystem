@@ -1,0 +1,657 @@
+package org.example;
+
+import java.io.File;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.time.LocalDate;
+
+/**
+ * Unit tests for LibraryManagementSystem.
+ * Plain Java, no external libraries (no JUnit needed).
+ *
+ * Compile and run:
+ *   javac LibraryManagementSystem.java LibraryManagementSystemTest.java
+ *   java LibraryManagementSystemTest
+ *
+ * Each test builds a fresh library with a fixed "today" date so due dates and
+ * fines are predictable.
+ */
+public class LibraryManagementSystemTest {
+
+    private static final PrintStream REAL_OUT = System.out;
+
+    // Seed books created by the Library constructor
+    private static final String EFFECTIVE_JAVA = "9780134685991";   // 1 copy
+    private static final String DESIGN_PATTERNS = "9780201633610";  // 1 copy
+    private static final String C_BOOK = "9780131103627";           // 2 copies
+
+    // Extra books added by individual tests
+    private static final String EXTRA = "9780000000002";
+    private static final String EXTRA2 = "9780000000003";
+
+    private static final LocalDate START = LocalDate.of(2027, 1, 1);
+
+    private static int passed = 0;
+    private static int failed = 0;
+    private static int failuresInTest = 0;
+
+    // =====================================================================
+    // Tiny test framework
+    // =====================================================================
+
+    static void check(String what, boolean condition) {
+        if (!condition) {
+            failuresInTest++;
+            REAL_OUT.println("      assertion failed: " + what);
+        }
+    }
+
+    static boolean approx(double a, double b) {
+        return Math.abs(a - b) < 0.001;
+    }
+
+    /** Runs one test, hides the library's console output, and reports PASS/FAIL. */
+    static void run(String name, Runnable test) {
+        failuresInTest = 0;
+        System.setOut(new PrintStream(new OutputStream() {
+            @Override
+            public void write(int b) {
+                // discard
+            }
+        }));
+        try {
+            test.run();
+        } catch (Throwable t) {
+            failuresInTest++;
+            REAL_OUT.println("      exception: " + t);
+        } finally {
+            System.setOut(REAL_OUT);
+        }
+        if (failuresInTest == 0) {
+            passed++;
+            REAL_OUT.println("PASS  " + name);
+        } else {
+            failed++;
+            REAL_OUT.println("FAIL  " + name);
+        }
+    }
+
+    // =====================================================================
+    // Helpers
+    // =====================================================================
+
+    static LibraryManagementSystem.Library newLibrary() {
+        LibraryManagementSystem.Library lib = new LibraryManagementSystem.Library();
+        lib.today = START;
+        return lib;
+    }
+
+    static LibraryManagementSystem.User user(LibraryManagementSystem.Library lib, String email) {
+        return lib.users.get(email);
+    }
+
+    /** Registers a new student (password "pw") and logs them in. */
+    static void registerAndLogin(LibraryManagementSystem.Library lib, String email) {
+        lib.register("Test " + email, email, "pw");
+        lib.login(email, "pw");
+    }
+
+    static void loginAsLibrarian(LibraryManagementSystem.Library lib) {
+        lib.login("librarian@lib.et", "lib123");
+    }
+
+    static void loginAsAdmin(LibraryManagementSystem.Library lib) {
+        lib.login("admin@lib.et", "admin123");
+    }
+
+    // =====================================================================
+    // Tests: security and user management (FR-13, FR-14)
+    // =====================================================================
+
+    static void testHashing() {
+        String h = LibraryManagementSystem.Library.hash("abc");
+        check("SHA-256 hex digest is 64 characters", h.length() == 64);
+        check("hash is deterministic", h.equals(LibraryManagementSystem.Library.hash("abc")));
+        check("different input gives different hash",
+                !h.equals(LibraryManagementSystem.Library.hash("abd")));
+    }
+
+    static void testRegisterAndLogin() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        lib.register("Ann", "ann@x.et", "pw1");
+        check("new member is registered", lib.users.containsKey("ann@x.et"));
+        check("new member gets STUDENT role",
+                user(lib, "ann@x.et").role == LibraryManagementSystem.Role.STUDENT);
+
+        lib.login("ann@x.et", "pw1");
+        check("login sets the current user",
+                lib.currentUser != null && lib.currentUser.email.equals("ann@x.et"));
+
+        lib.logout();
+        check("logout clears the current user", lib.currentUser == null);
+    }
+
+    static void testRegisterRejectsInvalidAndDuplicate() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        lib.register("A", "not-an-email", "pw");
+        lib.register("", "blank@x.et", "pw");
+        lib.register("Imposter", "admin@lib.et", "pw");
+
+        check("invalid email rejected", !lib.users.containsKey("not-an-email"));
+        check("blank name rejected", !lib.users.containsKey("blank@x.et"));
+        check("duplicate email does not overwrite existing account",
+                user(lib, "admin@lib.et").name.equals("System Admin")
+                        && user(lib, "admin@lib.et").role == LibraryManagementSystem.Role.ADMIN);
+    }
+
+    static void testWrongPasswordRejected() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        lib.login("admin@lib.et", "wrong-password");
+        check("wrong password does not log in", lib.currentUser == null);
+        lib.login("nobody@x.et", "admin123");
+        check("unknown email does not log in", lib.currentUser == null);
+    }
+
+    static void testStudentCannotAddBook() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        int before = lib.books.size();
+        lib.addBook("9780000000001", "Sneaky Book", "Someone", "Misc", 1);
+        check("student is denied adding a book", lib.books.size() == before);
+    }
+
+    static void testRequiresLoginForCirculation() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        lib.borrow(EFFECTIVE_JAVA);
+        check("guest cannot borrow", lib.activeLoans.isEmpty());
+        lib.payFine(5);
+        check("guest cannot pay fines", lib.finesCollected == 0);
+    }
+
+    static void testAccessControlForAdminFeatures() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        lib.changeRole("stu@x.et", LibraryManagementSystem.Role.ADMIN);
+        check("student cannot change roles",
+                user(lib, "stu@x.et").role == LibraryManagementSystem.Role.STUDENT);
+
+        lib.advanceDate(5);
+        check("student cannot advance the system date", lib.today.equals(START));
+
+        lib.configure(1, 1, 1, 1);
+        check("student cannot change policy", lib.loanDays == 14);
+    }
+
+    static void testAdminCanManageRolesAndPolicy() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        loginAsAdmin(lib);
+
+        lib.changeRole("stu@x.et", LibraryManagementSystem.Role.LIBRARIAN);
+        check("admin can change a role",
+                user(lib, "stu@x.et").role == LibraryManagementSystem.Role.LIBRARIAN);
+
+        lib.configure(21, 4, 2.5, 50.0);
+        check("admin can set loan days", lib.loanDays == 21);
+        check("admin can set borrow limit", lib.borrowLimit == 4);
+        check("admin can set daily fine", approx(lib.dailyFine, 2.5));
+        check("admin can set fine block limit", approx(lib.fineBlockLimit, 50.0));
+
+        lib.configure(0, 4, 2.5, 50.0);
+        check("invalid policy values are rejected", lib.loanDays == 21);
+
+        lib.advanceDate(10);
+        check("admin can advance the system date", lib.today.equals(START.plusDays(10)));
+    }
+
+    // =====================================================================
+    // Tests: catalogue management (FR-1)
+    // =====================================================================
+
+    static void testAddBookRules() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        loginAsLibrarian(lib);
+
+        lib.addBook("12345", "Short ISBN", "A", "C", 1);
+        check("ISBN with wrong length is rejected", !lib.books.containsKey("12345"));
+
+        lib.addBook("9780000000001", "", "A", "C", 1);
+        check("blank title is rejected", !lib.books.containsKey("9780000000001"));
+
+        lib.addBook("9780000000001", "New Book", "Author", "Misc", 0);
+        check("zero copies is rejected", !lib.books.containsKey("9780000000001"));
+
+        lib.addBook("9780000000001", "New Book", "Author", "Misc", 2);
+        LibraryManagementSystem.Book b = lib.books.get("9780000000001");
+        check("valid book is added with its copies",
+                b != null && b.totalCopies == 2 && b.availableCopies == 2);
+
+        lib.addBook("9780000000001", "Other", "Other", "Other", 9);
+        check("duplicate ISBN is rejected", lib.books.get("9780000000001").totalCopies == 2);
+    }
+
+    static void testEditBookRespectsCopiesOnLoan() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        lib.borrow(EFFECTIVE_JAVA);
+        lib.logout();
+
+        loginAsLibrarian(lib);
+        lib.editBook(EFFECTIVE_JAVA, "", "", "", "0");
+        check("total cannot drop below copies on loan",
+                lib.books.get(EFFECTIVE_JAVA).totalCopies == 1);
+
+        lib.editBook(EFFECTIVE_JAVA, "Effective Java, 3rd Ed", "", "", "3");
+        LibraryManagementSystem.Book b = lib.books.get(EFFECTIVE_JAVA);
+        check("title is updated", b.title.equals("Effective Java, 3rd Ed"));
+        check("blank fields keep their old value", b.author.equals("Joshua Bloch"));
+        check("copies increase and availability reflects the loan",
+                b.totalCopies == 3 && b.availableCopies == 2);
+    }
+
+    static void testDeleteBookBlockedWhileOnLoan() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        lib.borrow(DESIGN_PATTERNS);
+        lib.logout();
+
+        loginAsLibrarian(lib);
+        lib.deleteBook(DESIGN_PATTERNS);
+        check("book on loan cannot be deleted", lib.books.containsKey(DESIGN_PATTERNS));
+
+        lib.returnBook(user(lib, "stu@x.et"), DESIGN_PATTERNS);
+        lib.deleteBook(DESIGN_PATTERNS);
+        check("book can be deleted once all copies are back",
+                !lib.books.containsKey(DESIGN_PATTERNS));
+    }
+
+    // =====================================================================
+    // Tests: search (FR-2, FR-3)
+    // =====================================================================
+
+    static void testSearch() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        check("search by title word", lib.search("java").size() == 1);
+        check("search by author", lib.search("gamma").size() == 1);
+        check("search by ISBN", lib.search("9780131103627").size() == 1);
+        check("search by category returns all matches", lib.search("programming").size() == 2);
+        check("search is case-insensitive", lib.search("EFFECTIVE").size() == 1);
+        check("no match returns empty list", lib.search("zzzz-no-such-book").isEmpty());
+    }
+
+    // =====================================================================
+    // Tests: borrowing, limits and fines (FR-5, FR-7, FR-10)
+    // =====================================================================
+
+    static void testBorrowSetsDueDateAndCopies() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        lib.borrow(EFFECTIVE_JAVA);
+
+        LibraryManagementSystem.User stu = user(lib, "stu@x.et");
+        check("loan is recorded for the member", stu.activeLoans.size() == 1);
+        check("loan is recorded in history", stu.history.size() == 1);
+        check("due date is 14 days after borrowing",
+                stu.activeLoans.get(0).dueDate.equals(START.plusDays(14)));
+        check("available copies decrease", lib.books.get(EFFECTIVE_JAVA).availableCopies == 0);
+    }
+
+    static void testBorrowLimitEnforced() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        lib.addBookInternal(EXTRA, "Extra One", "Author", "Misc", 1);
+        lib.addBookInternal(EXTRA2, "Extra Two", "Author", "Misc", 1);
+        registerAndLogin(lib, "stu@x.et");
+
+        lib.borrow(EFFECTIVE_JAVA);
+        lib.borrow(DESIGN_PATTERNS);
+        lib.borrow(C_BOOK);
+        check("member can borrow up to the limit of 3", user(lib, "stu@x.et").activeLoans.size() == 3);
+
+        lib.borrow(EXTRA);
+        check("fourth book is refused", user(lib, "stu@x.et").activeLoans.size() == 3);
+        check("refused book stays on the shelf", lib.books.get(EXTRA).availableCopies == 1);
+    }
+
+    static void testCannotBorrowSameBookTwice() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        lib.borrow(C_BOOK);
+        lib.borrow(C_BOOK);
+        check("same book cannot be borrowed twice by one member",
+                user(lib, "stu@x.et").activeLoans.size() == 1);
+        check("only one copy is taken", lib.books.get(C_BOOK).availableCopies == 1);
+    }
+
+    static void testNoCopiesAvailable() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "a@x.et");
+        lib.borrow(EFFECTIVE_JAVA);
+        lib.logout();
+
+        registerAndLogin(lib, "b@x.et");
+        lib.borrow(EFFECTIVE_JAVA);
+        check("member cannot borrow when no copies are free",
+                user(lib, "b@x.et").activeLoans.isEmpty());
+    }
+
+    static void testFineAboveLimitBlocksBorrowing() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        LibraryManagementSystem.User stu = user(lib, "stu@x.et");
+
+        stu.fines = 100.0;   // exactly at the limit: still allowed
+        lib.borrow(EFFECTIVE_JAVA);
+        check("fines equal to the limit do not block borrowing", stu.activeLoans.size() == 1);
+
+        stu.fines = 100.5;   // above the limit: blocked
+        lib.borrow(DESIGN_PATTERNS);
+        check("fines above the limit block borrowing", stu.activeLoans.size() == 1);
+    }
+
+    static void testOnTimeReturnHasNoFine() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        lib.borrow(EFFECTIVE_JAVA);
+        LibraryManagementSystem.User stu = user(lib, "stu@x.et");
+
+        lib.returnBook(stu, EFFECTIVE_JAVA);
+        check("on-time return adds no fine", approx(stu.fines, 0.0));
+        check("book becomes available again", lib.books.get(EFFECTIVE_JAVA).availableCopies == 1);
+        check("loan is removed from the active list", stu.activeLoans.isEmpty());
+        check("returned loan is kept in history", stu.history.size() == 1
+                && stu.history.get(0).returnDate.equals(START));
+    }
+
+    static void testLateReturnFineIsDaysTimesRate() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        lib.borrow(EFFECTIVE_JAVA);          // due 2027-01-15
+        lib.today = LocalDate.of(2027, 1, 20); // 5 days late
+
+        LibraryManagementSystem.User stu = user(lib, "stu@x.et");
+        lib.returnBook(stu, EFFECTIVE_JAVA);
+        check("fine is 5 days x ETB 5 = ETB 25", approx(stu.fines, 25.0));
+    }
+
+    // =====================================================================
+    // Tests: reservations / hold queue (FR-9)
+    // =====================================================================
+
+    static void testHoldQueueAndNotification() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "a@x.et");
+        lib.borrow(EFFECTIVE_JAVA);
+        lib.logout();
+
+        registerAndLogin(lib, "b@x.et");
+        lib.reserve(EFFECTIVE_JAVA);
+        LibraryManagementSystem.User b = user(lib, "b@x.et");
+        check("reservation joins the hold queue",
+                lib.books.get(EFFECTIVE_JAVA).holdQueue.contains(b));
+        lib.logout();
+
+        lib.returnBook(user(lib, "a@x.et"), EFFECTIVE_JAVA);
+        check("next member in queue is notified",
+                b.notifications.stream().anyMatch(m -> m.contains("now available")));
+
+        registerAndLogin(lib, "c@x.et");
+        lib.borrow(EFFECTIVE_JAVA);
+        check("book held for another member cannot be borrowed",
+                user(lib, "c@x.et").activeLoans.isEmpty());
+        lib.logout();
+
+        lib.login("b@x.et", "pw");
+        lib.borrow(EFFECTIVE_JAVA);
+        check("member at the front of the queue can borrow",
+                b.activeLoans.size() == 1);
+        check("queue is empty after the held book is collected",
+                lib.books.get(EFFECTIVE_JAVA).holdQueue.isEmpty());
+    }
+
+    static void testReserveRules() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+
+        lib.reserve(C_BOOK);
+        check("cannot reserve a book that has copies free",
+                lib.books.get(C_BOOK).holdQueue.isEmpty());
+
+        lib.borrow(EFFECTIVE_JAVA);
+        lib.reserve(EFFECTIVE_JAVA);
+        check("cannot reserve a book you already have on loan",
+                lib.books.get(EFFECTIVE_JAVA).holdQueue.isEmpty());
+    }
+
+    static void testHoldLimitEnforced() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        lib.addBookInternal(EXTRA, "Extra One", "Author", "Misc", 1);
+
+        registerAndLogin(lib, "a@x.et");
+        lib.borrow(EFFECTIVE_JAVA);
+        lib.borrow(DESIGN_PATTERNS);
+        lib.borrow(EXTRA);
+        lib.logout();
+
+        registerAndLogin(lib, "b@x.et");
+        lib.reserve(EFFECTIVE_JAVA);
+        lib.reserve(DESIGN_PATTERNS);
+        lib.reserve(EXTRA);
+
+        check("member can hold up to 2 books",
+                lib.holdsOf(user(lib, "b@x.et")) == 2);
+        check("third hold is refused", lib.books.get(EXTRA).holdQueue.isEmpty());
+    }
+
+    // =====================================================================
+    // Tests: renewals (FR-8)
+    // =====================================================================
+
+    static void testRenewOnlyOnce() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        lib.borrow(EFFECTIVE_JAVA);
+        LibraryManagementSystem.Loan loan = user(lib, "stu@x.et").activeLoans.get(0);
+
+        lib.renew(EFFECTIVE_JAVA);
+        check("first renewal extends due date by 14 days",
+                loan.dueDate.equals(START.plusDays(28)));
+        check("renewal count is 1", loan.renewals == 1);
+
+        lib.renew(EFFECTIVE_JAVA);
+        check("second renewal is refused", loan.renewals == 1
+                && loan.dueDate.equals(START.plusDays(28)));
+    }
+
+    static void testRenewRefusedWhenOverdue() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        lib.borrow(EFFECTIVE_JAVA);
+        LibraryManagementSystem.Loan loan = user(lib, "stu@x.et").activeLoans.get(0);
+
+        lib.today = START.plusDays(20);   // past the due date
+        lib.renew(EFFECTIVE_JAVA);
+        check("overdue book cannot be renewed", loan.renewals == 0);
+    }
+
+    static void testRenewRefusedWhenAnotherMemberWaits() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "a@x.et");
+        lib.borrow(EFFECTIVE_JAVA);
+        lib.logout();
+
+        registerAndLogin(lib, "b@x.et");
+        lib.reserve(EFFECTIVE_JAVA);
+        lib.logout();
+
+        lib.login("a@x.et", "pw");
+        lib.renew(EFFECTIVE_JAVA);
+        check("renewal refused while another member holds the book",
+                user(lib, "a@x.et").activeLoans.get(0).renewals == 0);
+    }
+
+    // =====================================================================
+    // Tests: payments and waivers (FR-10)
+    // =====================================================================
+
+    static void testPayFineValidationAndBalance() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        LibraryManagementSystem.User stu = user(lib, "stu@x.et");
+        stu.fines = 20.0;
+
+        lib.payFine(0);
+        check("zero payment is rejected", approx(stu.fines, 20.0));
+
+        lib.payFine(25);
+        check("payment above balance is rejected", approx(stu.fines, 20.0));
+
+        lib.payFine(5);
+        check("valid payment reduces the balance", approx(stu.fines, 15.0));
+        check("collected fines are tracked", approx(lib.finesCollected, 5.0));
+    }
+
+    static void testWaiveFineIsStaffOnly() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        LibraryManagementSystem.User stu = user(lib, "stu@x.et");
+        stu.fines = 20.0;
+        lib.logout();
+
+        loginAsLibrarian(lib);
+        lib.waiveFine("stu@x.et", 10);
+        check("staff can waive part of a fine", approx(stu.fines, 10.0));
+        lib.logout();
+
+        registerAndLogin(lib, "other@x.et");
+        lib.waiveFine("stu@x.et", 5);
+        check("student cannot waive a fine", approx(stu.fines, 10.0));
+    }
+
+    // =====================================================================
+    // Tests: notifications (FR-11)
+    // =====================================================================
+
+    static void testRemindersAreNotDuplicated() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        lib.borrow(EFFECTIVE_JAVA);             // due 2027-01-15
+        lib.logout();
+
+        loginAsLibrarian(lib);
+        lib.today = LocalDate.of(2027, 1, 14);  // due in 1 day
+        lib.sendReminders();
+        lib.sendReminders();
+
+        LibraryManagementSystem.User stu = user(lib, "stu@x.et");
+        check("the same due-soon reminder is sent only once", stu.notifications.size() == 1);
+
+        lib.today = LocalDate.of(2027, 1, 20);  // now overdue: a new message
+        lib.sendReminders();
+        check("an overdue notice is sent as a new message", stu.notifications.size() == 2);
+    }
+
+    // =====================================================================
+    // Tests: reports, audit log, backup (FR-12, NFR-5)
+    // =====================================================================
+
+    static void testAuditLogRecordsActions() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        int before = lib.auditLog.size();
+        lib.borrow(EFFECTIVE_JAVA);
+        check("audit log grows on each action", lib.auditLog.size() > before);
+        check("audit log entry names the action",
+                lib.auditLog.get(lib.auditLog.size() - 1).contains("borrowed"));
+    }
+
+    static void testReportsRunWithOverdueItems() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        registerAndLogin(lib, "stu@x.et");
+        lib.borrow(EFFECTIVE_JAVA);
+        lib.logout();
+
+        lib.today = START.plusDays(30);   // make the loan overdue
+        loginAsLibrarian(lib);
+        lib.reports();
+        check("overdue loan is still listed as active", lib.activeLoans.size() == 1);
+    }
+
+    static void testBackupWritesCsvFiles() {
+        LibraryManagementSystem.Library lib = newLibrary();
+        loginAsAdmin(lib);
+        lib.backup();
+
+        File booksFile = new File("backup_books_" + START + ".csv");
+        File usersFile = new File("backup_users_" + START + ".csv");
+        try {
+            check("books backup file is created", booksFile.exists());
+            check("users backup file is created", usersFile.exists());
+            if (booksFile.exists()) {
+                String content = new String(java.nio.file.Files.readAllBytes(booksFile.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8);
+                check("books backup contains seeded ISBN", content.contains(EFFECTIVE_JAVA));
+            }
+        } catch (java.io.IOException e) {
+            check("backup files readable: " + e.getMessage(), false);
+        } finally {
+            booksFile.delete();
+            usersFile.delete();
+        }
+    }
+
+    // =====================================================================
+    // Runner
+    // =====================================================================
+
+    public static void main(String[] args) {
+        run("SHA-256 hashing is deterministic", LibraryManagementSystemTest::testHashing);
+        run("register and log in", LibraryManagementSystemTest::testRegisterAndLogin);
+        run("register rejects invalid and duplicate emails",
+                LibraryManagementSystemTest::testRegisterRejectsInvalidAndDuplicate);
+        run("wrong password and unknown email are rejected",
+                LibraryManagementSystemTest::testWrongPasswordRejected);
+        run("student cannot add books", LibraryManagementSystemTest::testStudentCannotAddBook);
+        run("circulation requires login", LibraryManagementSystemTest::testRequiresLoginForCirculation);
+        run("admin-only features are protected", LibraryManagementSystemTest::testAccessControlForAdminFeatures);
+        run("admin manages roles and policy", LibraryManagementSystemTest::testAdminCanManageRolesAndPolicy);
+
+        run("add book validation rules", LibraryManagementSystemTest::testAddBookRules);
+        run("editing a book respects copies on loan",
+                LibraryManagementSystemTest::testEditBookRespectsCopiesOnLoan);
+        run("cannot delete a book on loan", LibraryManagementSystemTest::testDeleteBookBlockedWhileOnLoan);
+        run("search by title, author, ISBN and category", LibraryManagementSystemTest::testSearch);
+
+        run("borrow sets due date and copies", LibraryManagementSystemTest::testBorrowSetsDueDateAndCopies);
+        run("borrow limit is enforced", LibraryManagementSystemTest::testBorrowLimitEnforced);
+        run("same book cannot be borrowed twice", LibraryManagementSystemTest::testCannotBorrowSameBookTwice);
+        run("no borrowing when no copies are free", LibraryManagementSystemTest::testNoCopiesAvailable);
+        run("fines above the limit block borrowing",
+                LibraryManagementSystemTest::testFineAboveLimitBlocksBorrowing);
+        run("on-time return has no fine", LibraryManagementSystemTest::testOnTimeReturnHasNoFine);
+        run("late return fine is days x daily rate", LibraryManagementSystemTest::testLateReturnFineIsDaysTimesRate);
+
+        run("hold queue and notification flow", LibraryManagementSystemTest::testHoldQueueAndNotification);
+        run("reservation rules", LibraryManagementSystemTest::testReserveRules);
+        run("hold limit is enforced", LibraryManagementSystemTest::testHoldLimitEnforced);
+
+        run("renew only once", LibraryManagementSystemTest::testRenewOnlyOnce);
+        run("overdue book cannot be renewed", LibraryManagementSystemTest::testRenewRefusedWhenOverdue);
+        run("renewal refused when another member waits",
+                LibraryManagementSystemTest::testRenewRefusedWhenAnotherMemberWaits);
+
+        run("pay fine validation and balance", LibraryManagementSystemTest::testPayFineValidationAndBalance);
+        run("only staff can waive fines", LibraryManagementSystemTest::testWaiveFineIsStaffOnly);
+        run("reminders are not duplicated", LibraryManagementSystemTest::testRemindersAreNotDuplicated);
+
+        run("audit log records actions", LibraryManagementSystemTest::testAuditLogRecordsActions);
+        run("reports run with overdue items", LibraryManagementSystemTest::testReportsRunWithOverdueItems);
+        run("backup writes CSV files", LibraryManagementSystemTest::testBackupWritesCsvFiles);
+
+        REAL_OUT.println();
+        REAL_OUT.println("Results: " + passed + " passed, " + failed + " failed, "
+                + (passed + failed) + " total");
+        if (failed > 0) {
+            System.exit(1);
+        }
+    }
+}
