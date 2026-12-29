@@ -11,7 +11,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.*;
 
 /**
- * Simple console Library Management System based on the LMS report.
+ * Simple console Library Management System
  * Covers: user management & RBAC, catalogue, search, borrow/return,
  * renewals, reservations (hold queue), fines, reminders, reports,
  * configuration, date simulation, backup and audit log.
