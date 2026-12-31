@@ -119,7 +119,9 @@ public class LibraryManagementSystemTest {
         assertAll(
             () -> assertEquals(1, lib.search("java").size()), () -> assertEquals(1, lib.search("gamma").size()),
             () -> assertEquals(1, lib.search(C_BOOK).size()), () -> assertEquals(2, lib.search("programming").size()),
-            () -> assertEquals(1, lib.search("EFFECTIVE").size()), () -> assertTrue(lib.search("zzzz-no-such-book").isEmpty()));
+            () -> assertEquals(1, lib.search("EFFECTIVE").size()), () -> assertTrue(lib.search("zzzz-no-such-book").isEmpty()),
+            () -> assertEquals(3, lib.availableBooks().size()));
+        lib.viewAvailableBooks();
 
         loginLib(lib);
         lib.addBook("12345", "Short", "A", "C", 1);
@@ -213,11 +215,12 @@ public class LibraryManagementSystemTest {
 
         lib.returnBook(user(lib, "a@x.et"), EJ); lib.returnBook(user(lib, "a@x.et"), C_BOOK);
         assertTrue(b.notifications.stream().anyMatch(m -> m.contains("now available")));
+        assertTrue(lib.availableBooks().isEmpty()); lib.viewAvailableBooks();
         loginLib(lib); lib.deleteBook(EJ); assertTrue(lib.books.containsKey(EJ)); lib.logout();
 
         regLogin(lib, "d@x.et"); lib.borrow(EJ); lib.borrow(C_BOOK);
         assertTrue(user(lib, "d@x.et").activeLoans.isEmpty()); lib.logout();
-        lib.login("b@x.et", "pw"); lib.borrow(EJ);
+        lib.login("b@x.et", "pw"); assertEquals(1, lib.availableBooks().size()); lib.borrow(EJ);
         assertTrue(lib.books.get(EJ).holdQueue.isEmpty()); lib.logout();
         lib.login("c@x.et", "pw"); lib.borrow(C_BOOK);
         assertEquals(1, user(lib, "c@x.et").activeLoans.size());
@@ -259,7 +262,7 @@ public class LibraryManagementSystemTest {
     @Test
     void testMainEntryAndConsoleFlows() throws Exception {
         runMain(true, "0");
-        runMain(false, "4", "java", "1", "Test User", "test@x.et", "pw", "2", "test@x.et", "pw",
+        runMain(false, "22", "4", "java", "1", "Test User", "test@x.et", "pw", "2", "test@x.et", "pw",
             "9", "5", EJ, "7", EJ, "10", "0", "3", "2", "admin@lib.et", "admin123", "16", "21",
             "18", "14", "3", "5.0", "100.0", "19", "1", "17", "test@x.et", "LIBRARIAN",
             "11", "9780000000099", "New", "Auth", "Cat", "1", "12", "9780000000099", "New2", "", "", "2",

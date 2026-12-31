@@ -318,6 +318,29 @@ public class LibraryManagementSystem {
             return result;
         }
 
+        List<Book> availableBooks() {
+            List<Book> result = new ArrayList<>();
+            for (Book b : books.values()) {
+                if (b.availableCopies > 0
+                        && (b.holdQueue.isEmpty() || b.holdQueue.peek() == currentUser)) {
+                    result.add(b);
+                }
+            }
+            return result;
+        }
+
+        void viewAvailableBooks() {
+            List<Book> available = availableBooks();
+            if (available.isEmpty()) {
+                System.out.println("No books are currently available.");
+                return;
+            }
+            System.out.println("--- Available books (" + available.size() + ") ---");
+            for (Book b : available) {
+                System.out.println(b);
+            }
+        }
+
         // ---------- Circulation (FR-5 to FR-9) ----------
 
         void borrow(String isbn) {
@@ -670,6 +693,7 @@ public class LibraryManagementSystem {
         System.out.println(" 5  Borrow book           6  Return book");
         System.out.println(" 7  Renew book            8  Reserve book");
         System.out.println(" 9  My account           10  Pay fine");
+        System.out.println("22  View available books");
         System.out.println("--- Staff (librarian/admin) ---");
         System.out.println("11  Add book             12  Edit book");
         System.out.println("13  Delete book          14  Send reminders");
@@ -788,6 +812,9 @@ public class LibraryManagementSystem {
                     break;
                 case "21":
                     lib.showAuditLog();
+                    break;
+                case "22":
+                    lib.viewAvailableBooks();
                     break;
                 case "0":
                     running = false;
