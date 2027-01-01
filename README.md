@@ -8,7 +8,7 @@ The project models the core workflows of a university library: user management, 
 
 - **Project title:** Library Management System
 - **Course:** Software Testing and Quality Assurance
-- **Department:** Software Engineering (3rd Year), School of Computing, Institute of Technology, Woldia University
+- **Department:** Software Engineering (4rd Year), School of Computing, Institute of Technology, Woldia University
 - **Submission date (per document):** 20/02/2019 E.C.
 - **Submitted to:** Zeleke C.
 

@@ -563,7 +563,6 @@ public class LibraryManagementSystem {
 
             System.out.println("\n--- Overdue items ---");
             boolean any = false;
-            double outstanding = 0;
             for (Loan l : activeLoans) {
                 long late = ChronoUnit.DAYS.between(l.dueDate, today);
                 if (late > 0) {
